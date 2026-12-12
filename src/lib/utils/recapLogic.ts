@@ -103,7 +103,17 @@ export async function fetchRecapData(supabase: SupabaseClient, mesoId: string) {
         const hist = exerciseHistory[name].sort((a, b) => a.week - b.week);
         if (hist.length < 2) return null;
         const start = hist[0].bestSet;
-        const end = hist[hist.length - 1].bestSet;
+
+        // Use the heaviest set hit anywhere in the meso as "end" — a lifter's
+        // peak often lands mid-block, and a trailing deload week is intentionally
+        // lighter, so the last week isn't a reliable stand-in for their best.
+        const best = hist.reduce((max, h) =>
+            (h.bestSet.weight > max.bestSet.weight ||
+                (h.bestSet.weight === max.bestSet.weight && h.bestSet.reps > max.bestSet.reps))
+                ? h : max
+        );
+        const end = best.bestSet;
+
         return {
             name, start, end,
             deltaWeight: end.weight - start.weight,

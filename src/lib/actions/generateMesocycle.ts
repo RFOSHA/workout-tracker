@@ -7,6 +7,31 @@ export function addDays(dateStr: string, days: number) {
     return result.toISOString().split('T')[0];
 }
 
+/**
+ * Adds any exercise used in the plan that isn't in the user's library yet, so recap
+ * muscle-group stats work for it. Uses ex.muscleGroup when known (AI plans supply it).
+ */
+export async function ensureLibraryExercises(
+    supabase: SupabaseClient,
+    userId: string,
+    exercisesPerType: Record<string, any[]>,
+    knownNames: Iterable<string>
+) {
+    const known = new Set([...knownNames].map(n => n.toLowerCase()));
+    const missing = new Map<string, string>();
+    for (const exs of Object.values(exercisesPerType)) {
+        for (const ex of exs) {
+            if (!ex?.name || known.has(ex.name.toLowerCase()) || missing.has(ex.name)) continue;
+            missing.set(ex.name, ex.muscleGroup || 'Other');
+        }
+    }
+    if (missing.size === 0) return;
+    const { error } = await supabase
+        .from('exercise_library')
+        .insert([...missing].map(([name, muscle_group]) => ({ name, muscle_group, user_id: userId })));
+    if (error) console.warn('Could not add new exercises to library', error);
+}
+
 export async function createMesocyclePlan(
     supabase: SupabaseClient,
     userId: string,
@@ -46,7 +71,7 @@ export async function createMesocyclePlan(
 
         for (let day = 0; day < config.microcycleDays; day++) {
             const dayPlan = schedule[day];
-            if (dayPlan.type === 'lift' && dayPlan.workoutName) {
+            if (dayPlan?.type === 'lift' && dayPlan.workoutName) {
                 workoutsPayload.push({
                     mesocycle_id: mesoId,
                     user_id: userId,
@@ -71,12 +96,14 @@ export async function createMesocyclePlan(
     if (deloadConfig.enabled) {
         for (let d = 0; d < deloadConfig.duration; d++) {
             const currentWeek = config.totalCycles + d + 1;
-            const weekSettings = deloadConfig.weeks[d]; 
-            
+            // Fall back to the first deload week's settings (or defaults) if this week wasn't configured
+            const weekSettings: any[] = deloadConfig.weeks?.[d] ?? deloadConfig.weeks?.[0] ?? [];
+
             for (let day = 0; day < config.microcycleDays; day++) {
                 const dayPlan = schedule[day];
-                if (dayPlan.type === 'lift' && dayPlan.workoutName) {
-                    const daySettings = weekSettings.find((s: any) => s.dayIndex === dayPlan.dayIndex);
+                if (dayPlan?.type === 'lift' && dayPlan.workoutName) {
+                    const daySettings = weekSettings.find((s: any) => s.dayIndex === dayPlan.dayIndex)
+                        ?? { reduceSets: 50, reduceWeight: 10, reduceReps: 0 };
                     workoutsPayload.push({
                         mesocycle_id: mesoId,
                         user_id: userId,
@@ -125,7 +152,7 @@ export async function createMesocyclePlan(
 
                     if (s.reduceSets > 0) {
                         const reductionMultiplier = (100 - s.reduceSets) / 100;
-                        calculatedSets = Math.max(1, Math.round(ex.endSets * reductionMultiplier));
+                        calculatedSets = Math.max(1, Math.round(baseSets * reductionMultiplier));
                     } else {
                         calculatedSets = ex.startSets;
                     }
@@ -141,7 +168,7 @@ export async function createMesocyclePlan(
                 } else {
                     if (ex.progressionType === 'manual' && ex.manualSets) {
                         // Manual Mode: Pull directly from their array (adjust for 0-index)
-                        calculatedSets = ex.manualSets[meta.weekNumber - 1];
+                        calculatedSets = ex.manualSets[meta.weekNumber - 1] ?? ex.manualSets[ex.manualSets.length - 1] ?? ex.startSets;
                     } else {
                         // Auto Linear Mode
                         const setDiff = ex.endSets - ex.startSets;
@@ -156,13 +183,19 @@ export async function createMesocyclePlan(
 
                 const initialDropsets = ex.isDropset ? [{ weight: null, reps: null }] : [];
 
+                // Pre-fill Week 1's suggested starting weight/reps, if provided (AI or manual "next plan" flows).
+                const useStartingStats = meta.weekNumber === 1 && !meta.isDeload && ex.startWeight > 0;
+                const initialSet = useStartingStats
+                    ? { weight: ex.startWeight, reps: ex.startReps ?? null, dropsets: initialDropsets }
+                    : { weight: null, reps: null, dropsets: initialDropsets };
+
                 allExercisesToInsert.push({
                     workout_id: workout.id,
                     exercise_name: ex.name,
                     target_sets: calculatedSets,
                     notes: noteData,
                     config: configData,
-                    set_results: Array(calculatedSets).fill({ weight: null, reps: null, dropsets: initialDropsets })
+                    set_results: Array(calculatedSets).fill(initialSet)
                 });
             });
         }
