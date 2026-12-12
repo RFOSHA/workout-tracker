@@ -9,7 +9,7 @@
   // --- COMPONENTS ---
   import ExerciseCard from "$lib/components/workout/ExerciseCard.svelte";
   import RecapModal from "$lib/components/workout/modals/RecapModal.svelte";
-  import NextPlanWizard from "$lib/components/mesocycle/NextPlanWizard.svelte";
+  import NextPlanFlow from "$lib/components/mesocycle/NextPlanFlow.svelte";
   import HistoryModal from "$lib/components/workout/modals/HistoryModal.svelte";
   import FinishModal from "$lib/components/workout/modals/FinishModal.svelte";
   import AddExerciseModal from "$lib/components/workout/modals/AddExerciseModal.svelte";
@@ -425,7 +425,7 @@
   {/if}
 
   {#if showNextPlanWizard}
-    <NextPlanWizard
+    <NextPlanFlow
         {recapData}
         {completedMeso}
         {exerciseLibrary}

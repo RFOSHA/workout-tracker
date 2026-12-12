@@ -2,11 +2,14 @@
   import { onMount } from "svelte";
   import { supabase } from "$lib/supabaseClient";
   import { goto } from "$app/navigation";
-  import { ArrowRight, Calendar, Dumbbell, Layers, CheckCircle, TrendingUp, ShieldAlert, Percent, Info, Zap, Bot } from "lucide-svelte";
+  import { ArrowRight, Calendar, Dumbbell, Layers, CheckCircle, TrendingUp, ShieldAlert, Info, Zap, Bot } from "lucide-svelte";
   
   import CustomExerciseModal from "$lib/components/workout/modals/CustomExerciseModal.svelte";
   import WorkoutTypeBuilder from "$lib/components/mesocycle/wizard/WorkoutTypeBuilder.svelte";
+  import DeloadConfigStep from "$lib/components/mesocycle/wizard/DeloadConfigStep.svelte";
+  import WeeklyVolumeChart from "$lib/components/common/WeeklyVolumeChart.svelte";
   import { createMesocyclePlan } from "$lib/actions/generateMesocycle";
+  import { projectPlanVolume } from "$lib/utils/planProjection";
   import { MUSCLE_GROUPS } from "$lib/constants"
   import AlertModal from "$lib/components/common/AlertModal.svelte";
   import Modal from "$lib/components/common/Modal.svelte";
@@ -47,6 +50,11 @@
   
   interface DeloadDaySettings { dayIndex: number; workoutName: string; reduceSets: number; reduceWeight: number; reduceReps: number; }
   let deloadConfig = { enabled: false, duration: 1, weeks: [] as DeloadDaySettings[][] };
+
+  // Anticipated sets/volume per week, by muscle group — shown on the Deload step review
+  $: projection = step === 5
+    ? projectPlanVolume(config, schedule, exercisesPerType, deloadConfig, exerciseLibrary)
+    : null;
 
   // Template Flow States
   let selectedTemplate: any = null;
@@ -474,7 +482,7 @@
           {@const activeMuscles = selectedGroups[i]}
           {@const baseLibrary = activeMuscles.length > 0 ? exerciseLibrary.filter(ex => activeMuscles.includes(ex.muscle_group)) : exerciseLibrary}
 
-          <WorkoutTypeBuilder 
+          <WorkoutTypeBuilder
              {typeName}
              typeIndex={i}
              {activeMuscles}
@@ -482,6 +490,7 @@
              {baseLibrary}
              bind:activeSearch
              totalCycles={config.totalCycles}
+             showStartingStats={true}
              on:toggleMuscle={(e) => toggleMuscleGroup(i, e.detail.muscle)} on:triggerCustom={(e) => {
                  customExerciseName = e.detail.name;
                  pendingCustomContext = { t: e.detail.t, e: e.detail.e };
@@ -504,59 +513,16 @@
     <div class="max-w-2xl mx-auto animate-fade-in pb-20">
         <h2 class="text-xl font-bold mb-6 flex items-center gap-2"><ShieldAlert size={20} class="text-amber-400"/> Deload Strategy</h2>
 
-        <div class="bg-gray-800 border border-gray-700 rounded-xl p-6 mb-8">
-            <label class="flex items-center gap-4 cursor-pointer mb-6 border-b border-gray-700 pb-6">
-                <input type="checkbox" bind:checked={deloadConfig.enabled} on:change={updateDeloadWeeks} class="w-6 h-6 rounded bg-gray-900 border-gray-600 text-amber-500 focus:ring-amber-500">
-                <div>
-                    <span class="block font-bold text-white text-lg">Include Deload Phase?</span>
-                    <span class="text-sm text-gray-400">Adds recovery weeks at the end of the mesocycle.</span>
-                </div>
-            </label>
-
-            {#if deloadConfig.enabled}
-                <div class="space-y-8 animate-fade-in">
-                    <div>
-                        <label class="block text-xs font-bold text-gray-500 uppercase mb-3">Deload Duration</label>
-                        <div class="flex gap-2">
-                            <button on:click={() => { deloadConfig.duration = 1; updateDeloadWeeks(); }} class="flex-1 py-3 rounded-lg border transition-all {deloadConfig.duration === 1 ? 'bg-amber-600/20 border-amber-500 text-amber-400 font-bold' : 'bg-gray-900 border-gray-700 text-gray-400'}">1 Week</button>
-                            <button on:click={() => { deloadConfig.duration = 2; updateDeloadWeeks(); }} class="flex-1 py-3 rounded-lg border transition-all {deloadConfig.duration === 2 ? 'bg-amber-600/20 border-amber-500 text-amber-400 font-bold' : 'bg-gray-900 border-gray-700 text-gray-400'}">2 Weeks</button>
-                        </div>
-                    </div>
-
-                    <div class="space-y-6">
-                        {#each deloadConfig.weeks as weekConfig, wIndex}
-                            <div class="bg-gray-900/30 border border-gray-700 rounded-xl overflow-hidden">
-                                <div class="bg-gray-800/50 px-4 py-2 border-b border-gray-700 font-bold text-amber-500 text-sm uppercase tracking-wide">Week {wIndex + 1} Settings</div>
-                                <div class="p-4 space-y-4">
-                                    {#each weekConfig as daySettings}
-                                        <div class="bg-gray-800 p-4 rounded-lg border border-gray-700">
-                                            <div class="flex justify-between items-center mb-3">
-                                                <span class="font-bold text-white">{daySettings.workoutName}</span>
-                                                <span class="text-xs text-gray-500 font-mono">Day {daySettings.dayIndex}</span>
-                                            </div>
-                                            <div class="space-y-3">
-                                                <div class="flex justify-between items-center">
-                                                    <label class="text-xs text-gray-400 font-bold uppercase tracking-wider">Sets Reduction</label>
-                                                    <div class="relative w-24"><input type="number" bind:value={daySettings.reduceSets} class="w-full bg-gray-900 border border-gray-600 rounded p-2 pr-6 text-sm text-center focus:border-amber-500 outline-none"/><Percent size={12} class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-500" /></div>
-                                                </div>
-                                                <div class="flex justify-between items-center">
-                                                    <label class="text-xs text-gray-400 font-bold uppercase tracking-wider">Weight Reduction</label>
-                                                    <div class="relative w-24"><input type="number" bind:value={daySettings.reduceWeight} class="w-full bg-gray-900 border border-gray-600 rounded p-2 pr-6 text-sm text-center focus:border-amber-500 outline-none"/><Percent size={12} class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-500" /></div>
-                                                </div>
-                                                <div class="flex justify-between items-center">
-                                                    <label class="text-xs text-gray-400 font-bold uppercase tracking-wider">Reps Reduction</label>
-                                                    <div class="relative w-24"><input type="number" bind:value={daySettings.reduceReps} class="w-full bg-gray-900 border border-gray-600 rounded p-2 pr-6 text-sm text-center focus:border-amber-500 outline-none"/><Percent size={12} class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-500" /></div>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    {/each}
-                                </div>
-                            </div>
-                        {/each}
-                    </div>
-                </div>
-            {/if}
+        <div class="mb-8">
+            <DeloadConfigStep {schedule} bind:deloadConfig />
         </div>
+
+        {#if projection}
+            <div class="mb-8">
+                <h2 class="text-xl font-bold mb-4 flex items-center gap-2"><TrendingUp size={20} class="text-blue-400"/> Anticipated Volume</h2>
+                <WeeklyVolumeChart data={projection} volumeEstimated={true} />
+            </div>
+        {/if}
 
         <div class="flex gap-4 mt-8">
             <button on:click={() => step = 4} class="px-6 py-4 rounded-xl bg-gray-800 text-gray-400">Back</button>

@@ -11,6 +11,7 @@
   export let activeSearch: { t: number, e: number } | null = null;
   export let totalCycles: number;
   export let allMuscleGroups: string[] = [];
+  export let showStartingStats: boolean = false;
 
   const dispatch = createEventDispatcher();
   
@@ -237,7 +238,7 @@
                         <div class="text-[10px] font-bold text-gray-500 uppercase tracking-widest border-b border-gray-800 pb-2 mb-1 flex justify-between items-center">
                             <span>Set Weekly Volume</span>
                         </div>
-                        
+
                         {#each ex.manualSets as _, wIdx}
                             <div class="flex items-center justify-between bg-gray-800 p-2 rounded-md border border-gray-700">
                                 <span class="text-sm font-bold text-gray-400 pl-2">Week {wIdx + 1}</span>
@@ -247,6 +248,18 @@
                                 </div>
                             </div>
                         {/each}
+                    </div>
+                </div>
+            {/if}
+
+            {#if showStartingStats}
+                <div class="pl-[28px] pr-[38px] mb-3 -mt-1">
+                    <div class="flex items-center gap-2 bg-gray-900/40 border border-gray-700/50 rounded-lg px-3 py-2">
+                        <span class="text-[10px] font-bold text-gray-500 uppercase tracking-widest shrink-0">Wk 1 Start</span>
+                        <input type="number" bind:value={ex.startWeight} placeholder="Weight" class="w-20 bg-gray-900 border border-gray-600 rounded p-1.5 text-center text-xs text-white focus:border-blue-500 outline-none" />
+                        <span class="text-[10px] text-gray-600 shrink-0">lbs ×</span>
+                        <input type="number" bind:value={ex.startReps} placeholder="Reps" class="w-16 bg-gray-900 border border-gray-600 rounded p-1.5 text-center text-xs text-white focus:border-blue-500 outline-none" />
+                        <span class="text-[10px] text-gray-600 shrink-0">reps</span>
                     </div>
                 </div>
             {/if}

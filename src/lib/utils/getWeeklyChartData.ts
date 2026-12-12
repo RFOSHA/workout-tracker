@@ -16,7 +16,7 @@ export function getWeeklyChartData(
                 ? w.total
                 : (w.muscles[filter] || 0);
         }
-        return { week: w.week, count };
+        return { week: w.week, count, isDeload: w.isDeload ?? false };
     });
 
     const max = Math.max(...bars.map((b: any) => b.count)) || 10;
