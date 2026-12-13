@@ -80,7 +80,7 @@
       exercisesPerType = merged;
 
       deloadConfig = structure.hadDeload
-        ? generateTemplateDeload(schedule)
+        ? (structure.deloadConfig.weeks.length ? structure.deloadConfig : generateTemplateDeload(schedule))
         : { enabled: false, duration: 1, weeks: [] };
     } catch (e: any) {
       errorMsg = e.message ?? "Something went wrong loading your last plan.";

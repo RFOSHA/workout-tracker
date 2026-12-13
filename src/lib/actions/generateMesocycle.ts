@@ -137,7 +137,7 @@ export async function createMesocyclePlan(
         const template = exercisesPerType[meta.templateName];
 
         if (template && template.length > 0) {
-            template.forEach((ex: any) => {
+            template.forEach((ex: any, exIndex: number) => {
                 let calculatedSets;
                 let noteData = null;
                 let configData = {};
@@ -192,6 +192,7 @@ export async function createMesocyclePlan(
                 allExercisesToInsert.push({
                     workout_id: workout.id,
                     exercise_name: ex.name,
+                    sort_order: exIndex,
                     target_sets: calculatedSets,
                     notes: noteData,
                     config: configData,
