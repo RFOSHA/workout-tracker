@@ -93,8 +93,8 @@ export function sanitizePlan(raw: any) {
         exercisesPerType[key] = exs
             .filter(ex => ex && typeof ex.name === 'string' && ex.name.trim())
             .map(ex => {
-                const startSets = clampInt(ex.startSets, 1, 10, 3);
-                const endSets = Math.max(startSets, clampInt(ex.endSets, 1, 10, startSets));
+                let startSets = clampInt(ex.startSets, 1, 10, 3);
+                let endSets = Math.max(startSets, clampInt(ex.endSets, 1, 10, startSets));
                 let progressionType = ex.progressionType === 'manual' ? 'manual' : 'linear';
                 let manualSets: number[] = [];
                 if (progressionType === 'manual') {
@@ -106,6 +106,9 @@ export function sanitizePlan(raw: any) {
                         for (let w = 0; w < totalCycles; w++) {
                             manualSets.push(clampInt(src[Math.min(w, src.length - 1)], 1, 10, startSets));
                         }
+                        // Keep start/end consistent with the explicit weekly sets (used for display)
+                        startSets = manualSets[0];
+                        endSets = Math.max(startSets, manualSets[manualSets.length - 1]);
                     }
                 }
                 const startWeight = Number(ex.startWeight);
