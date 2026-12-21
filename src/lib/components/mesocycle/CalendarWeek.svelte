@@ -1,9 +1,18 @@
 <script lang="ts">
-  import { CheckCircle, PlayCircle, Circle } from "lucide-svelte";
+  import { CheckCircle, PlayCircle, Circle, Plus, Trash2 } from "lucide-svelte";
+  import { createEventDispatcher } from "svelte";
 
   export let week: any[];
   export let wIndex: number;
   export let mesocycle: any;
+  export let extras: any[] = [];
+
+  const dispatch = createEventDispatcher();
+
+  function formatScheduled(dateStr: string) {
+      if (!dateStr) return "";
+      return new Date(dateStr + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  }
 
   function getDateForSlot(dayIndex: number) {
       if (!mesocycle) return "";
@@ -91,5 +100,63 @@
               </div>
           {/if}
       {/each}
+
+      {#each extras as extra (extra.id)}
+          <div class="relative flex items-stretch gap-2">
+              <a
+                  href="/workout/{extra.id}"
+                  class="flex-1 block p-3 rounded-lg border transition-all
+                  {extra.completed
+                      ? 'bg-green-900/10 border-green-900/30 text-gray-300'
+                      : extra.started_at
+                      ? 'bg-amber-900/10 border-amber-600/30 text-white'
+                      : 'bg-purple-900/10 border-purple-700/40 hover:border-purple-500'}"
+              >
+                  <div class="flex items-center justify-between">
+                      <div class="flex items-center gap-4">
+                          <div class="shrink-0">
+                              {#if extra.completed}
+                                  <CheckCircle class="text-green-500" size={22} />
+                              {:else if extra.started_at}
+                                  <PlayCircle class="text-amber-500" size={22} />
+                              {:else}
+                                  <Circle class="text-purple-400" size={22} />
+                              {/if}
+                          </div>
+                          <div>
+                              <span class="block font-bold text-sm text-white">{extra.name}</span>
+                              <div class="flex gap-2 text-xs opacity-60 mt-0.5">
+                                  <span class="text-blue-300">{formatScheduled(extra.scheduled_date)}</span>
+                                  <span>•</span>
+                                  <span class="text-purple-300">Extra</span>
+                              </div>
+                          </div>
+                      </div>
+                      <div class="text-xs font-bold opacity-60">
+                          {#if extra.completed} Done
+                          {:else if extra.started_at} Resume
+                          {:else} Start
+                          {/if}
+                      </div>
+                  </div>
+              </a>
+              {#if !extra.completed}
+                  <button
+                      on:click={() => dispatch('deleteExtra', extra)}
+                      class="px-3 rounded-lg border border-gray-700 text-gray-500 hover:text-red-400 hover:border-red-500/50 transition-colors"
+                      title="Remove extra workout"
+                  >
+                      <Trash2 size={16} />
+                  </button>
+              {/if}
+          </div>
+      {/each}
+
+      <button
+          on:click={() => dispatch('addExtra', { weekNumber: wIndex + 1 })}
+          class="w-full py-2 rounded-lg border border-dashed border-gray-700 text-gray-500 text-xs font-bold uppercase tracking-widest hover:border-purple-500 hover:text-purple-300 transition-colors flex items-center justify-center gap-1.5"
+      >
+          <Plus size={14} /> Add Workout
+      </button>
   </div>
 </div>

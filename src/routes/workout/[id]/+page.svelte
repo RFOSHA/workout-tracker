@@ -121,7 +121,7 @@
             const newEx = await Actions.addNewExercise(supabase, workoutId, exerciseName, targetSets, exercises.length);
             exercises = [...exercises, newEx];
 
-            if (addToFuture && workout.mesocycle_id) {
+            if (addToFuture && workout.mesocycle_id && !isExtra) {
                 await Actions.addExerciseToFutureWorkouts(supabase, workout.mesocycle_id, workout.day_number, workout.week_number, exerciseName, targetSets);
             }
         }
@@ -256,6 +256,7 @@
   }
 
   $: exerciseGroups = buildExerciseGroups(exercises);
+  $: isExtra = !!workout?.mesocycles && workout.day_number > workout.mesocycles.days_per_week;
 
   async function handleFinish() {
       const now = new Date().toISOString();
@@ -307,7 +308,7 @@
     <div class="bg-gray-800 p-6 border-b border-gray-700 sticky top-0 z-40 shadow-md">
       <div class="max-w-3xl mx-auto">
           <h1 class="text-2xl font-bold text-white">{workout.name}</h1>
-          <p class="text-gray-400 text-sm">Week {workout.week_number} • Day {workout.day_number}</p>
+          <p class="text-gray-400 text-sm">Week {workout.week_number} • {#if isExtra}<span class="text-purple-300">Extra Workout</span>{:else}Day {workout.day_number}{/if}</p>
       </div>
     </div>
 
@@ -383,6 +384,7 @@
   {#if showAddExerciseModal} 
     <AddExerciseModal 
         {exerciseLibrary} 
+        allowFuture={!isExtra}
         on:close={() => showAddExerciseModal = false}
         on:add={handleAddExercise} 
         on:openCustomCreator={(e) => {

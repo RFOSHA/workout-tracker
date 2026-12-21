@@ -1,5 +1,6 @@
 // src/lib/actions/mesoActions.ts
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { isExtraWorkout } from '$lib/utils/mesoLogic';
 
 export async function deleteMesocycleFromDB(supabase: SupabaseClient, id: string) {
     const { error } = await supabase.from('mesocycles').delete().eq('id', id);
@@ -8,13 +9,19 @@ export async function deleteMesocycleFromDB(supabase: SupabaseClient, id: string
 export async function fetchPlanTemplates(supabase: SupabaseClient, mesocycleId: string) {
     const planTemplates: Record<string, any> = {};
     
-    // 1. Get unique incomplete workouts
-    const { data: workouts } = await supabase
-        .from('workouts')
-        .select('name, id, completed, week_number')
-        .eq('mesocycle_id', mesocycleId)
-        .eq('completed', false) 
-        .order('week_number', { ascending: true });
+    // 1. Get unique incomplete workouts (skip extra workouts added on top of the plan)
+    const [{ data: meso }, { data: allWorkouts }] = await Promise.all([
+        supabase.from('mesocycles').select('days_per_week').eq('id', mesocycleId).single(),
+        supabase
+            .from('workouts')
+            .select('name, id, completed, week_number, day_number')
+            .eq('mesocycle_id', mesocycleId)
+            .eq('completed', false)
+            .order('week_number', { ascending: true })
+    ]);
+    const workouts = meso
+        ? (allWorkouts ?? []).filter(w => !isExtraWorkout(w, meso.days_per_week))
+        : allWorkouts;
 
     if (!workouts || workouts.length === 0) return planTemplates;
 

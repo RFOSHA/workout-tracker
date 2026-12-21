@@ -4,6 +4,7 @@
   import { createEventDispatcher } from "svelte";
 
   export let exerciseLibrary: any[] = [];
+  export let allowFuture = true;
 
   let searchQuery = "";
   let partnerQuery = "";
@@ -164,7 +165,7 @@
             </div>
         </div>
 
-        {#if !isSuperset}
+        {#if !isSuperset && allowFuture}
             <label class="flex items-center gap-3 cursor-pointer group">
                 <div class="relative flex items-center">
                     <input type="checkbox" bind:checked={addToFuture} class="peer sr-only">

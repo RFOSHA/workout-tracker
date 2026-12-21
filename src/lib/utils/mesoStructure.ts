@@ -94,8 +94,10 @@ export async function fetchCompletedMesoStructure(
     }
 
     const microcycleDays = meso.days_per_week;
-    const nonDeload = workouts.filter(w => !isDeloadName(w.name));
-    const deloadWorkouts = workouts.filter(w => isDeloadName(w.name));
+    // Extra workouts added on top of the plan aren't part of the template
+    const planned = workouts.filter(w => w.day_number <= microcycleDays);
+    const nonDeload = planned.filter(w => !isDeloadName(w.name));
+    const deloadWorkouts = planned.filter(w => isDeloadName(w.name));
     if (!nonDeload.length) return null;
 
     const totalCycles = Math.max(...nonDeload.map(w => w.week_number));
