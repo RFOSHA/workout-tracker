@@ -6,6 +6,8 @@
   import { fetchCompletedMesoStructure, buildStartingSuggestions, weeklySets, type ReconstructedMeso } from "$lib/utils/mesoStructure";
   import { fetchPastMesoSummaries, formatPastMesos, type PastMesoSummary } from "$lib/utils/mesoHistory";
   import { sanitizePlan } from "$lib/utils/planValidation";
+  import { askCoach, replyAsText, STAGE_LABELS, type CoachMessage, type CoachStage } from "$lib/utils/mesoCoachClient";
+  import type { TrainingProfile } from "$lib/utils/trainingProfile";
   import {
     Sparkles, CheckCircle, ArrowLeft, RefreshCw, Calendar, Dumbbell, ChevronDown, ChevronUp,
     Send, Shuffle, Trash2, AlertTriangle, Wrench, Undo2, RotateCcw, Info
@@ -17,12 +19,7 @@
 
   const dispatch = createEventDispatcher();
 
-  type ApiMsg = { role: string; content: any };
-  type ChatMsg = { role: "user" | "assistant"; text: string };
-  type Snapshot = { plan: any; apiHistory: ApiMsg[]; chatMessages: ChatMsg[]; warnings: string[] };
-
-  const REQUEST_TIMEOUT_MS = 180_000;
-  const BASELINE_TOOL_ID = "toolu_baseline_prior_plan";
+  type Snapshot = { plan: any; chatMessages: CoachMessage[]; profile: TrainingProfile | null; warnings: string[] };
 
   const QUICK_PROMPTS = [
     "Swap any exercises that stalled last block for similar ones — keep everything else the same",
@@ -39,14 +36,15 @@
 
   let priorStructure: ReconstructedMeso | null = null;
   let pastMesos: PastMesoSummary[] = [];
-  let baseline: { plan: any; apiHistory: ApiMsg[] } | null = null;
+  let baseline: { plan: any } | null = null;
 
   let proposedPlan: any = null;
   let warnings: string[] = [];
   let expandedDay: number | null = null;
 
-  let apiHistory: ApiMsg[] = [];
-  let chatMessages: ChatMsg[] = [];
+  let profile: TrainingProfile | null = null; // what the AI has learned about the user
+  let stage: CoachStage = "thinking";
+  let chatMessages: CoachMessage[] = [];
   let versions: Snapshot[] = [];  // undo stack
   let revising = false;
   let revisionInput = "";
@@ -132,19 +130,6 @@
 ${lifts.length ? lifts.join("\n") : "  • no tracked lifts"}${formatPastMesos(pastMesos)}`;
   }
 
-  function buildBaselineHistory(plan: any): ApiMsg[] {
-    const intro = `I just finished a training block and want my next block to START as an exact copy of it. Your propose_mesocycle call below is that copy (my previous plan carried forward). I'll review it and ask for specific changes — apply ONLY what I ask for and keep everything else identical (exercise names, order, sets per week, supersets, deload, weights).
-
-Context you can use when I ask for suggestions:
-${buildPerformanceText()}`;
-    const { id: _id, ...input } = plan;
-    return [
-      { role: "user", content: intro },
-      { role: "assistant", content: [{ type: "tool_use", id: BASELINE_TOOL_ID, name: "propose_mesocycle", input }] },
-      ackMessage(BASELINE_TOOL_ID)
-    ];
-  }
-
   onMount(load);
 
   async function load() {
@@ -162,7 +147,7 @@ ${buildPerformanceText()}`;
       if (!structure.value) throw new Error("No workouts found in your last plan.");
       priorStructure = structure.value;
       const plan = buildBaselinePlan(priorStructure);
-      baseline = { plan, apiHistory: buildBaselineHistory(plan) };
+      baseline = { plan };
       resetToBaseline();
     } catch (e: any) {
       console.error("Failed to load prior plan", e);
@@ -175,7 +160,6 @@ ${buildPerformanceText()}`;
   function resetToBaseline() {
     if (!baseline) return;
     proposedPlan = structuredClone(baseline.plan);
-    apiHistory = [...baseline.apiHistory];
     chatMessages = [];
     versions = [];
     warnings = [];
@@ -188,68 +172,31 @@ ${buildPerformanceText()}`;
     if (!prev || revising) return;
     versions = versions.slice(0, -1);
     proposedPlan = prev.plan;
-    apiHistory = prev.apiHistory;
     chatMessages = prev.chatMessages;
+    profile = prev.profile;
     warnings = prev.warnings;
     revisionError = "";
   }
 
   // ── Networking ────────────────────────────────────────────────────────
-  async function callGenerateApi(body: Record<string, unknown>) {
-    let token: string | undefined;
-    try {
-      const { data } = await supabase.auth.getSession();
-      token = data.session?.access_token;
-    } catch {
-      throw new Error("Couldn't verify your login with Supabase — check your internet connection and try again.");
-    }
-    if (!token) throw new Error("You're signed out — please log in again.");
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    let res: Response;
-    try {
-      res = await fetch("/api/generate-meso", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ ...body, exerciseLibrary }),
-        signal: controller.signal
-      });
-    } catch (e: any) {
-      if (e?.name === "AbortError") throw new Error("The AI took too long to respond. Try again.");
-      throw new Error("Couldn't reach the app server. If you're running locally, make sure the dev server (npm run dev) is still running, then try again.");
-    } finally {
-      clearTimeout(timer);
-    }
-
-    let data: any;
-    try {
-      data = await res.json();
-    } catch {
-      throw new Error(`The server returned an unexpected response (HTTP ${res.status}). Check the dev server terminal for errors.`);
-    }
-    if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
-    if (!data?.proposedPlan) throw new Error("Couldn't apply that — try rephrasing.");
-    return data;
-  }
-
-  function ackMessage(toolUseId: string): ApiMsg {
-    return {
-      role: "user",
-      content: [{ type: "tool_result", tool_use_id: toolUseId, content: "Plan received. Showing preview to user for review." }]
-    };
+  function callCoach(messages: CoachMessage[], options: { currentPlan?: any; skipQuestions?: boolean }) {
+    stage = "thinking";
+    return askCoach(
+      { messages, profile, trainingHistory: buildPerformanceText().slice(0, 20_000), exerciseLibrary, ...options },
+      s => (stage = s)
+    );
   }
 
   // Fallback when the last plan can't be loaded: have the AI design one from performance data
   async function generateFromScratch() {
     generating = true;
     loadError = "";
-    const msg = `${buildPerformanceText()}\n\nBuild my next training block. Keep a similar split and exercise selection to what my lift list suggests, and suggest Week 1 startWeight/startReps for every exercise.`;
+    const msg = "Build my next training block. Keep a similar split and exercise selection to what my lift history suggests, and suggest Week 1 weights and reps for every exercise.";
     try {
-      const data = await callGenerateApi({ messages: [{ role: "user", content: msg }] });
+      const data = await callCoach([{ role: "user", text: msg }], { skipQuestions: true });
       proposedPlan = data.proposedPlan;
-      warnings = data.warnings ?? [];
-      apiHistory = [{ role: "user", content: msg }, { role: "assistant", content: data.content }, ackMessage(data.proposedPlan.id)];
+      profile = data.profile;
+      warnings = data.warnings;
       chatMessages = [];
       versions = [];
     } catch (e: any) {
@@ -278,7 +225,7 @@ ${buildPerformanceText()}`;
     const text = revisionInput.trim();
     if (!text || revising || !proposedPlan) return;
 
-    const snapshot: Snapshot = { plan: proposedPlan, apiHistory, chatMessages, warnings };
+    const snapshot: Snapshot = { plan: proposedPlan, chatMessages, profile, warnings };
     revisionInput = "";
     revising = true;
     revisionError = "";
@@ -286,19 +233,22 @@ ${buildPerformanceText()}`;
     await tick();
     chatEl?.scrollTo({ top: chatEl.scrollHeight, behavior: "smooth" });
 
-    const nextHistory: ApiMsg[] = [...apiHistory, { role: "user", content: text }];
-
     try {
-      const data = await callGenerateApi({ messages: nextHistory });
-      const changes: string[] = data.proposedPlan.changes ?? [];
-      versions = [...versions, snapshot];
-      proposedPlan = data.proposedPlan;
-      warnings = data.warnings ?? [];
-      apiHistory = [...nextHistory, { role: "assistant", content: data.content }, ackMessage(data.proposedPlan.id)];
-      chatMessages = [...chatMessages, {
-        role: "assistant",
-        text: changes.length ? changes.join(" • ") : "Updated your plan based on that."
-      }];
+      const data = await callCoach(chatMessages, { currentPlan: proposedPlan });
+      profile = data.profile;
+      if (data.proposedPlan) {
+        const changes: string[] = data.proposedPlan.changes ?? [];
+        versions = [...versions, snapshot];
+        proposedPlan = data.proposedPlan;
+        warnings = data.warnings;
+        chatMessages = [...chatMessages, {
+          role: "assistant",
+          text: changes.length ? changes.join(" • ") : data.message || "Updated your plan based on that."
+        }];
+      } else {
+        // The AI needs an answer first (or just answered a question): the plan stays as it is
+        chatMessages = [...chatMessages, { role: "assistant", text: replyAsText(data), asked: data.questions.length > 0 }];
+      }
       await tick();
       chatEl?.scrollTo({ top: chatEl.scrollHeight, behavior: "smooth" });
       revisionInputEl?.focus();
@@ -379,7 +329,7 @@ ${buildPerformanceText()}`;
           <div class="bg-purple-900/40 p-2.5 rounded-xl"><Sparkles size={20} class="text-purple-400" /></div>
           <div>
             <p class="text-sm font-bold text-white">{generating ? "Building a plan from your stats…" : "Loading your last plan…"}</p>
-            <p class="text-xs text-gray-500">{generating ? "Usually 20–60 seconds" : "Copying its exercises and weekly sets"}</p>
+            <p class="text-xs text-gray-500">{generating ? `${STAGE_LABELS[stage]} This can take a minute or two.` : "Copying its exercises and weekly sets"}</p>
           </div>
         </div>
         <div class="space-y-2">
@@ -597,7 +547,7 @@ ${buildPerformanceText()}`;
                     </div>
                   {:else}
                     <div class="flex justify-start">
-                      <div class="bg-gray-900/60 border border-gray-700/50 rounded-xl rounded-tl-sm px-3 py-2 text-xs text-gray-300 max-w-[85%] leading-relaxed">{msg.text}</div>
+                      <div class="bg-gray-900/60 border border-gray-700/50 rounded-xl rounded-tl-sm px-3 py-2 text-xs text-gray-300 max-w-[85%] leading-relaxed whitespace-pre-wrap">{msg.text}</div>
                     </div>
                   {/if}
                 {/each}
@@ -649,7 +599,7 @@ ${buildPerformanceText()}`;
               </button>
             </div>
             {#if revising}
-              <p class="text-[10px] text-gray-500 mt-1.5">Updating your plan — usually 20–60 seconds…</p>
+              <p class="text-[10px] text-gray-500 mt-1.5">{STAGE_LABELS[stage]} This can take a minute or two.</p>
             {/if}
           </div>
 

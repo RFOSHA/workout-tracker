@@ -1,45 +1,41 @@
 // src/lib/utils/workoutLogic.ts
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { formatRange, parseRepRange, planDeload, planProgression, toLoggedSets, type RepRange, type Session } from './progression';
 
-// 1. Pure Math Helper (No changes needed)
-export function calculateNextStep(prevWeight: number | null, prevReps: number | null, currentWeek: number) {
-    if (!currentWeek || currentWeek <= 1) return { weight: null, reps: null };
-    
-    let newWeight = prevWeight;
-    let newReps = prevReps;
-    
-    if (newReps !== null && newReps > 0 && currentWeek > 1) newReps = newReps + 1;
-    
-    if (newWeight !== null && newWeight > 0 && currentWeek > 1) {
-        let increase = 0;
-        let rounding = 5;
-        if (newWeight > 100) { increase = newWeight * 0.025; rounding = 5; } 
-        else if (newWeight >= 50) { increase = newWeight * 0.05; rounding = 5; } 
-        else { increase = newWeight * 0.10; rounding = 2.5; }
-        newWeight = Math.round((newWeight + increase) / rounding) * rounding;
-    }
-    return { weight: newWeight, reps: newReps };
-}
-
-// 2. Database Helper: Get Past Workouts
-export async function getPreviousWorkouts(supabase: SupabaseClient, names: string[], currentId: string) {
+// 1. Database Helper: past completed sessions of each exercise, newest first
+export async function getExerciseHistory(
+    supabase: SupabaseClient,
+    names: string[],
+    workout: { id: string; completed_at?: string | null }
+): Promise<Record<string, Session[]>> {
     if (names.length === 0) return {};
     const { data } = await supabase
         .from('workout_exercises')
-        .select(`exercise_name, set_results, workouts!inner ( completed_at )`)
+        .select(`exercise_name, set_results, config, workouts!inner ( completed_at, mesocycle_id )`)
         .in('exercise_name', names)
-        .neq('workout_id', currentId)
+        .neq('workout_id', workout.id)
         .not('workouts.completed_at', 'is', null)
         .order('id', { ascending: false });
 
-    if (!data) return {};
-    const historyMap: Record<string, any> = {};
-    data.forEach((row: any) => {
-        if (!historyMap[row.exercise_name]) {
-            historyMap[row.exercise_name] = { set_results: row.set_results };
-        }
-    });
-    return historyMap;
+    const history: Record<string, Session[]> = {};
+    for (const row of (data ?? []) as any[]) {
+        const { completed_at, mesocycle_id } = row.workouts;
+        // Reopening an old workout: ignore anything done after it
+        if (workout.completed_at && completed_at >= workout.completed_at) continue;
+        const sets = toLoggedSets(row.set_results);
+        if (!sets.length) continue;
+        (history[row.exercise_name] ??= []).push({
+            sets,
+            completedAt: completed_at,
+            mesoId: mesocycle_id ?? null,
+            repRange: row.config?.rep_range ?? null,
+            isDeload: !!row.config?.deload
+        });
+    }
+    for (const sessions of Object.values(history)) {
+        sessions.sort((a, b) => b.completedAt.localeCompare(a.completedAt));
+    }
+    return history;
 }
 
 // 3. Database Helper: Get Notes
@@ -88,8 +84,15 @@ export async function getMesocycleNotes(supabase: SupabaseClient, names: string[
     return map;
 }
 
+function formatRangeLabel(repRange: string | null, progression: { range: RepRange } | null) {
+    const range = parseRepRange(repRange) ?? progression?.range;
+    return range ? formatRange(range) : null;
+}
+
 // 4. Main Function: Orchestrate Data Loading
-export async function getWorkoutData(supabase: SupabaseClient, workoutId: string) {
+// With smartTargets off, sets show last time's numbers for reference instead of a target.
+// Deload weeks keep their targets either way, because those come from the plan.
+export async function getWorkoutData(supabase: SupabaseClient, workoutId: string, smartTargets = true) {
     // A. Fetch Basic Workout Info
     const { data: wData } = await supabase.from('workouts').select('*, mesocycles ( days_per_week )').eq('id', workoutId).single();
     if (!wData) return null;
@@ -115,7 +118,7 @@ export async function getWorkoutData(supabase: SupabaseClient, workoutId: string
         
         // D. Fetch History (Previous Workouts)
         const [historyMap, mesoNotesMap] = await Promise.all([
-            getPreviousWorkouts(supabase, exerciseNames, workoutId),
+            getExerciseHistory(supabase, exerciseNames, workout),
             getMesocycleNotes(supabase, exerciseNames, workout.mesocycle_id, workoutId)
         ]);
 
@@ -128,14 +131,16 @@ export async function getWorkoutData(supabase: SupabaseClient, workoutId: string
                 currentResults.push({ weight: null, reps: null, dropsets: [] });
             }
 
-            const prevData = historyMap[ex.exercise_name];
-            const prevStats = prevData?.set_results;
-            
-            // 1. EXTRACT DELOAD CONFIG FROM NEW COLUMN
-            let deloadConfig = null;
-            if (ex.config && ex.config.deload) {
-                deloadConfig = ex.config.deload;
-            }
+            const history = historyMap[ex.exercise_name] ?? [];
+            const repRange = ex.config?.rep_range ?? null;
+            const deload = ex.config?.deload;
+            const progression = deload
+                ? planDeload(history, currentResults.length, deload.reduceWeightPercent, deload.reduceRepsPercent, repRange)
+                : !smartTargets ? null
+                : planProgression(history, currentResults.length, workout.mesocycle_id ?? null, repRange);
+
+            const useTargets = smartTargets || !!deload;
+            const lastSets = useTargets ? [] : history.find(s => !s.isDeload)?.sets ?? [];
 
             // Extract notes purely for display
             let currentNoteText = "";
@@ -143,53 +148,30 @@ export async function getWorkoutData(supabase: SupabaseClient, workoutId: string
                 currentNoteText = ex.notes.text || "";
             }
 
+            // The plan already filled in this session's starting numbers, so those are the target
+            const prefilled = currentResults.some((s: any) => s.weight !== null && !s.target_weight && !s.target_reps);
+            const showTargets = !!progression && !(progression.action === 'start' && prefilled);
+
             currentResults = currentResults.map((item: any, idx: number) => {
-                // ... (item initialization) ...
-
-                if (prevStats && prevStats[idx]) {
-                    const prevSet = prevStats[idx];
-                    
-                    // 2. APPLY LOGIC (Check new deloadConfig source)
-                    if (deloadConfig) {
-                        // --- DELOAD PATH ---
-                        let suggestedWeight = prevSet.weight;
-                        let suggestedReps = prevSet.reps;
-
-                        if (suggestedWeight && deloadConfig.reduceWeightPercent > 0) {
-                            const factor = (100 - deloadConfig.reduceWeightPercent) / 100;
-                            suggestedWeight = Math.floor((suggestedWeight * factor) / 5) * 5;
-                            if (suggestedWeight === 0 && prevSet.weight > 0) suggestedWeight = 5; 
-                        }
-
-                        if (suggestedReps && deloadConfig.reduceRepsPercent > 0) {
-                            const factor = (100 - deloadConfig.reduceRepsPercent) / 100;
-                            suggestedReps = Math.floor(suggestedReps * factor);
-                            if (suggestedReps < 1) suggestedReps = 1;
-                        }
-
-                        item.suggestedWeight = suggestedWeight;
-                        item.suggestedReps = suggestedReps;
-                        item._hasSuggestion = true;
-
-                    } else {
-                        // --- STANDARD PATH ---
-                        const suggestion = calculateNextStep(prevSet.weight, prevSet.reps, Number(workout.week_number));
-                        item.suggestedWeight = suggestion.weight;
-                        item.suggestedReps = suggestion.reps;
-                        if (item.suggestedWeight !== null || item.suggestedReps !== null) {
-                            item._hasSuggestion = true;
-                        }
-                    }
-                    
-                    // Override
-                    if (item.target_weight) item.suggestedWeight = item.target_weight;
-                    if (item.target_reps) item.suggestedReps = item.target_reps;
+                if (!useTargets) {
+                    const last = lastSets[Math.min(idx, lastSets.length - 1)];
+                    return { ...item, lastWeight: last?.weight || null, lastReps: last?.reps ?? null };
                 }
-                return item;
+                const logged = item.weight !== null || item.reps !== null;
+                if (logged && (item.target_weight || item.target_reps)) {
+                    // Keep the target the set was done against
+                    return { ...item, suggestedWeight: item.target_weight, suggestedReps: item.target_reps };
+                }
+                if (!showTargets) return item;
+                const target = progression.targets[idx];
+                return { ...item, suggestedWeight: target.weight, suggestedReps: target.reps };
             });
 
             return { 
               ...ex, 
+              progression: showTargets ? { action: progression.action, reason: progression.reason } : null,
+              showingLast: lastSets.length > 0,
+              repRangeLabel: formatRangeLabel(repRange, showTargets ? progression : null),
               set_results: currentResults, 
               currentNote: currentNoteText,
               noteHistory: mesoNotesMap[ex.exercise_name] || [],

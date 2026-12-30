@@ -1,35 +1,70 @@
 <script lang="ts">
-  import { createEventDispatcher, tick } from "svelte";
-  import { Bot, Send, CheckCircle, RotateCcw, Dumbbell, Calendar, ChevronDown, ChevronUp, Sparkles } from "lucide-svelte";
+  import { createEventDispatcher, onDestroy, onMount, tick } from "svelte";
+  import { Bot, Send, CheckCircle, RotateCcw, Dumbbell, Calendar, ChevronDown, ChevronUp, Sparkles, AlertTriangle, Check } from "lucide-svelte";
   import { supabase } from "$lib/supabaseClient";
+  import { askCoach, replyAsText, STAGE_LABELS, type CoachMessage, type CoachStage } from "$lib/utils/mesoCoachClient";
+  import { fetchPastMesoSummaries, formatPastMesos } from "$lib/utils/mesoHistory";
+  import { EQUIPMENT } from "$lib/utils/equipment";
+  import { weeklySets } from "$lib/utils/mesoStructure";
+  import type { CoachQuestion, TrainingProfile } from "$lib/utils/trainingProfile";
 
   export let exerciseLibrary: { name: string; muscle_group: string }[] = [];
 
   const dispatch = createEventDispatcher();
 
-  // ─── Types ───────────────────────────────────────────────────────────────
-  type DisplayMsg = { role: "user" | "assistant"; text: string };
-  type ApiMsg = { role: string; content: any };
+  const NO_MESO_ID = "00000000-0000-0000-0000-000000000000";
+  const STARTERS = [
+    "6-week push/pull/legs for hypertrophy, 6 days a week, commercial gym",
+    "Get stronger training at home, 3 days a week",
+    "I'm new to lifting and not sure where to start"
+  ];
 
   // ─── State ───────────────────────────────────────────────────────────────
-  let displayMessages: DisplayMsg[] = [];
-  let apiHistory: ApiMsg[] = [];
+  // `text` is what the AI reads; `display` overrides what's shown in the bubble
+  type ChatMsg = CoachMessage & { display?: string };
+  let messages: ChatMsg[] = [];
+  let profile: TrainingProfile | null = null;
+  let trainingHistory = "";
 
   let input = "";
   let loading = false;
+  let stage: CoachStage = "thinking";
   let errorMsg = "";
   let proposedPlan: any = null;
+  let warnings: string[] = [];
+
+  // Questions waiting for an answer, with the options picked so far
+  let questions: CoachQuestion[] = [];
+  let picked: string[][] = [];
 
   // Which day's exercise list is currently open (null = all collapsed)
   let expandedDay: number | null = null;
 
   let chatEl: HTMLDivElement;
   let inputEl: HTMLTextAreaElement;
+  let request: AbortController | null = null;
+  let historyLoaded: Promise<void> = Promise.resolve();
+
+  onMount(() => {
+    // Past blocks let the coach suggest real starting weights and skip questions they answer
+    historyLoaded = fetchPastMesoSummaries(supabase, NO_MESO_ID)
+      .then(past => { trainingHistory = formatPastMesos(past).trim().slice(0, 20_000); })
+      .catch(e => console.warn("Couldn't load training history for the AI", e));
+  });
+  onDestroy(() => request?.abort());
 
   // ─── Helpers ─────────────────────────────────────────────────────────────
   async function scrollToBottom() {
     await tick();
     chatEl?.scrollTo({ top: chatEl.scrollHeight, behavior: "smooth" });
+  }
+
+  // Start of the latest reply, so long questions and plans are read from the top
+  async function scrollToReply() {
+    await tick();
+    const replies = chatEl?.querySelectorAll<HTMLElement>("[data-reply]");
+    const last = replies?.[replies.length - 1];
+    if (last) chatEl.scrollBy({ top: last.getBoundingClientRect().top - chatEl.getBoundingClientRect().top, behavior: "smooth" });
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -39,79 +74,87 @@
     }
   }
 
+  function togglePick(i: number, option: string) {
+    const current = picked[i];
+    if (current.includes(option)) picked[i] = current.filter(o => o !== option);
+    else picked[i] = questions[i].multiSelect ? [...current, option] : [option];
+  }
+
+  $: hasPicks = picked.some(p => p.length > 0);
+  $: canSend = !loading && (input.trim().length > 0 || hasPicks);
+
   // ─── Send message ────────────────────────────────────────────────────────
-  async function send() {
-    const text = input.trim();
-    if (!text || loading) return;
+  async function send(options: { skipQuestions?: boolean } = {}) {
+    if (loading) return;
+    const typed = input.trim();
+    const answers = questions
+      .map((q, i) => ({ question: q.question, answer: picked[i].join(", ") }))
+      .filter(a => a.answer);
 
+    const parts = answers.map(a => `${a.question} ${a.answer}`);
+    if (typed) parts.push(typed);
+    if (options.skipQuestions) parts.push("Use your best judgment for anything I haven't answered and build the plan now.");
+    if (!parts.length) return;
+
+    const shown = [...answers.map(a => a.answer), ...(typed ? [typed] : []), ...(options.skipQuestions ? ["Just build it"] : [])];
+    // Kept so a failed request can be retried without retyping anything
+    const before = { messages, questions, picked, input };
+
+    messages = [...messages, { role: "user", text: parts.join("\n"), display: shown.join("\n") }];
     input = "";
-    loading = true;
+    questions = [];
+    picked = [];
     errorMsg = "";
-
-    displayMessages = [...displayMessages, { role: "user", text }];
-    await scrollToBottom();
-
-    apiHistory = [...apiHistory, { role: "user", content: text }];
+    stage = "thinking";
+    loading = true;
+    request = new AbortController();
+    scrollToBottom();
 
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      const res = await fetch("/api/generate-meso", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(session?.access_token ? { "Authorization": `Bearer ${session.access_token}` } : {})
+      await historyLoaded;
+      const reply = await askCoach(
+        {
+          messages: messages.map(({ role, text, asked }) => ({ role, text, asked })),
+          currentPlan: proposedPlan ?? undefined,
+          profile,
+          trainingHistory,
+          exerciseLibrary,
+          skipQuestions: options.skipQuestions
         },
-        body: JSON.stringify({
-          messages: apiHistory,
-          // Pass full library so server can constrain Claude to only these exercises
-          exerciseLibrary
-        })
-      });
+        s => (stage = s),
+        request.signal
+      );
 
-      if (!res.ok) {
-        const errData = await res.json();
-        throw new Error(errData.error ?? `HTTP ${res.status}`);
-      }
+      profile = reply.profile;
+      messages = [...messages, {
+        role: "assistant",
+        text: replyAsText(reply),
+        display: reply.message || "A few quick questions:",
+        asked: reply.questions.length > 0
+      }];
 
-      const data = await res.json();
-
-      apiHistory = [...apiHistory, { role: "assistant", content: data.content }];
-
-      if (data.proposedPlan) {
-        proposedPlan = data.proposedPlan;
+      if (reply.proposedPlan) {
+        proposedPlan = reply.proposedPlan;
+        warnings = reply.warnings;
         expandedDay = null;
-
-        // Auto-acknowledge the tool use so revision messages work
-        apiHistory = [
-          ...apiHistory,
-          {
-            role: "user",
-            content: [
-              {
-                type: "tool_result",
-                tool_use_id: data.proposedPlan.id,
-                content: "Plan received. Showing preview to user for review."
-              }
-            ]
-          }
-        ];
-
-        const assistantText = data.text
-          ?? "Here's your mesocycle plan! Tap any workout day to see its exercises, then accept or ask me to revise.";
-        displayMessages = [...displayMessages, { role: "assistant", text: assistantText }];
-      } else if (data.text) {
-        displayMessages = [...displayMessages, { role: "assistant", text: data.text }];
+      } else {
+        questions = reply.questions;
+        picked = questions.map(() => []);
       }
-
-      await scrollToBottom();
-      inputEl?.focus();
     } catch (e: any) {
       errorMsg = e.message ?? "Something went wrong. Please try again.";
-      apiHistory = apiHistory.slice(0, -1);
+      ({ messages, questions, picked, input } = before);
     } finally {
       loading = false;
+      request = null;
+      await tick();
+      inputEl?.focus({ preventScroll: true });
+      await (errorMsg ? scrollToBottom() : scrollToReply());
     }
   }
+
+  // "8-12" → "8-12 reps", but leave "30-45 sec" alone
+  const repsLabel = (range: string) => (/\d$/.test(range) ? `${range} reps` : range);
 
   // ─── Accept plan ─────────────────────────────────────────────────────────
   function acceptPlan() {
@@ -119,33 +162,20 @@
     dispatch("accept", {
       config: { ...proposedPlan.config, startDate: new Date().toISOString().split("T")[0] },
       schedule: proposedPlan.schedule,
-      deloadConfig: proposedPlan.deloadConfig ?? { enabled: false, duration: 1, weeks: [] },
-      exercisesPerType: normalizeExercises(proposedPlan.exercisesPerType)
+      deloadConfig: proposedPlan.deloadConfig,
+      exercisesPerType: proposedPlan.exercisesPerType
     });
   }
 
-  // ─── Revise plan ─────────────────────────────────────────────────────────
-  function revisePlan() {
+  function startOver() {
+    messages = [];
+    profile = null;
     proposedPlan = null;
-    expandedDay = null;
-    input = "Please revise: ";
-    inputEl?.focus();
-  }
-
-  // ─── Normalize exercises ─────────────────────────────────────────────────
-  function normalizeExercises(raw: Record<string, any[]>) {
-    const out: Record<string, any[]> = {};
-    for (const [type, exercises] of Object.entries(raw)) {
-      out[type] = exercises.map((ex) => ({
-        name: ex.name,
-        startSets: ex.startSets ?? 3,
-        endSets: ex.endSets ?? 5,
-        isDropset: ex.isDropset ?? false,
-        progressionType: ex.progressionType ?? "linear",
-        manualSets: ex.manualSets ?? []
-      }));
-    }
-    return out;
+    warnings = [];
+    questions = [];
+    picked = [];
+    errorMsg = "";
+    input = "";
   }
 
   // ─── Computed plan stats ─────────────────────────────────────────────────
@@ -160,6 +190,19 @@
   $: splitCount = proposedPlan
     ? Object.keys(proposedPlan.exercisesPerType).length
     : 0;
+
+  // What the plan was checked against, so a misunderstanding is easy to spot and correct
+  $: equipmentLabel = describeEquipment(profile);
+  function describeEquipment(p: TrainingProfile | null): string {
+    const eq = p?.equipment;
+    if (!eq || eq.access === "unknown") return "";
+    const names = (ids: (keyof typeof EQUIPMENT)[]) => ids.map(id => EQUIPMENT[id]).join(", ");
+    const limits = eq.limits.map(l => `${EQUIPMENT[l.equipment]} up to ${l.maxLb} lb`).join(", ");
+    const base = eq.access === "full_gym"
+      ? `Full gym${eq.unavailable.length ? ` without: ${names(eq.unavailable)}` : ""}`
+      : eq.access === "bodyweight_only" || !eq.available.length ? "Bodyweight only" : names(eq.available);
+    return limits ? `${base} (${limits})` : base;
+  }
 </script>
 
 <!-- ── Layout ─────────────────────────────────────────────────────────────── -->
@@ -169,35 +212,40 @@
   <div bind:this={chatEl} class="flex-1 overflow-y-auto space-y-4 pr-1 pb-4">
 
     <!-- Greeting bubble -->
-    {#if displayMessages.length === 0}
+    {#if messages.length === 0}
       <div class="flex items-start gap-3">
         <div class="bg-blue-900/40 border border-blue-700/50 p-2 rounded-xl shrink-0">
           <Bot size={20} class="text-blue-400" />
         </div>
         <div class="bg-gray-800 border border-gray-700 rounded-2xl rounded-tl-sm px-4 py-3 text-sm text-gray-200 leading-relaxed max-w-[85%]">
-          Hey! I'm your AI training coach. Tell me what you're looking for — something like
-          <span class="text-blue-300 italic">"6-week PPL for hypertrophy, 5 days a week"</span>
-          or just your goals and I'll design the whole block for you.
+          Hey! I'm your AI training coach. Tell me your goal, how many days you can train, and what
+          equipment you have. I'll ask if I need anything else, then design the whole block for you.
         </div>
       </div>
+      {#if !loading}
+        <div class="flex flex-wrap gap-2 pl-12">
+          {#each STARTERS as starter}
+            <button
+              on:click={() => { input = starter; inputEl?.focus(); }}
+              class="text-xs text-left px-3 py-2 rounded-lg border border-gray-700 bg-gray-800/60 text-gray-400 hover:text-white hover:border-blue-500/60 transition-colors"
+            >{starter}</button>
+          {/each}
+        </div>
+      {/if}
     {/if}
 
     <!-- Messages -->
-    {#each displayMessages as msg}
+    {#each messages as msg}
       {#if msg.role === "user"}
         <div class="flex justify-end">
-          <div class="bg-blue-600 text-white rounded-2xl rounded-br-sm px-4 py-3 text-sm max-w-[80%] leading-relaxed">
-            {msg.text}
-          </div>
+          <div class="bg-blue-600 text-white rounded-2xl rounded-br-sm px-4 py-3 text-sm max-w-[80%] leading-relaxed whitespace-pre-wrap">{msg.display ?? msg.text}</div>
         </div>
       {:else}
-        <div class="flex items-start gap-3">
+        <div class="flex items-start gap-3" data-reply>
           <div class="bg-blue-900/40 border border-blue-700/50 p-2 rounded-xl shrink-0">
             <Bot size={20} class="text-blue-400" />
           </div>
-          <div class="bg-gray-800 border border-gray-700 rounded-2xl rounded-tl-sm px-4 py-3 text-sm text-gray-200 leading-relaxed max-w-[85%] whitespace-pre-wrap">
-            {msg.text}
-          </div>
+          <div class="bg-gray-800 border border-gray-700 rounded-2xl rounded-tl-sm px-4 py-3 text-sm text-gray-200 leading-relaxed max-w-[85%] whitespace-pre-wrap">{msg.display ?? msg.text}</div>
         </div>
       {/if}
     {/each}
@@ -213,8 +261,53 @@
             <span class="w-2 h-2 bg-blue-400 rounded-full animate-bounce" style="animation-delay:0ms"></span>
             <span class="w-2 h-2 bg-blue-400 rounded-full animate-bounce" style="animation-delay:150ms"></span>
             <span class="w-2 h-2 bg-blue-400 rounded-full animate-bounce" style="animation-delay:300ms"></span>
+            <span class="text-xs text-gray-400 ml-1.5" aria-live="polite">{STAGE_LABELS[stage]}</span>
           </div>
+          {#if stage !== "thinking"}
+            <p class="text-[10px] text-gray-500 mt-1">This can take a minute or two.</p>
+          {/if}
         </div>
+      </div>
+    {/if}
+
+    <!-- Questions from the coach -->
+    {#if questions.length && !loading}
+      <div class="ml-12 space-y-4 bg-gray-800/60 border border-blue-800/50 rounded-2xl p-4">
+        {#each questions as q, i}
+          <fieldset>
+            <legend class="text-sm font-bold text-white mb-2">
+              {q.question}
+              {#if q.multiSelect}<span class="text-[10px] text-gray-500 font-normal ml-1">pick any</span>{/if}
+            </legend>
+            <div class="flex flex-wrap gap-2">
+              {#each q.options as option}
+                {@const selected = picked[i].includes(option)}
+                <button
+                  on:click={() => togglePick(i, option)}
+                  aria-pressed={selected}
+                  class="flex items-center gap-1 text-xs px-3 py-2 rounded-lg border transition-colors
+                         {selected ? 'bg-blue-600 border-blue-500 text-white' : 'bg-gray-900/60 border-gray-700 text-gray-300 hover:border-blue-600/60'}"
+                >
+                  {#if selected}<Check size={12} />{/if}{option}
+                </button>
+              {/each}
+            </div>
+          </fieldset>
+        {/each}
+        <div class="flex gap-2">
+          <button
+            on:click={() => send()}
+            disabled={!canSend}
+            class="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:bg-gray-700 disabled:text-gray-500 text-white text-sm font-bold transition-colors"
+          >Send answers</button>
+          {#if !proposedPlan}
+            <button
+              on:click={() => send({ skipQuestions: true })}
+              class="px-4 py-2.5 rounded-xl bg-gray-700 hover:bg-gray-600 text-gray-300 text-sm font-bold transition-colors"
+            >Just build it</button>
+          {/if}
+        </div>
+        <p class="text-[10px] text-gray-500">Something else to add? Type it below. It's sent along with your picks.</p>
       </div>
     {/if}
 
@@ -241,6 +334,36 @@
             <h3 class="text-lg font-black text-white mb-1">{proposedPlan.config.mesoName}</h3>
             <p class="text-sm text-gray-400 leading-relaxed">{proposedPlan.summary}</p>
           </div>
+
+          {#if warnings.length}
+            <div class="flex gap-2 bg-yellow-900/20 border border-yellow-700/40 rounded-xl p-3 text-xs text-yellow-200">
+              <AlertTriangle size={14} class="shrink-0 mt-0.5" />
+              <div class="space-y-1">
+                <p class="font-bold">Worth checking before you accept:</p>
+                {#each warnings as w}<p>• {w}</p>{/each}
+              </div>
+            </div>
+          {/if}
+
+          {#if proposedPlan.changes?.length}
+            <div class="bg-blue-900/20 border border-blue-800/40 rounded-xl p-3 text-xs text-blue-200 space-y-1">
+              <p class="font-bold">What changed</p>
+              {#each proposedPlan.changes as c}<p>• {c}</p>{/each}
+            </div>
+          {/if}
+
+          {#if equipmentLabel || proposedPlan.assumptions?.length}
+            <div class="bg-gray-900/60 rounded-xl p-3 text-xs text-gray-400 space-y-1">
+              {#if equipmentLabel}
+                <p><span class="font-bold text-gray-300">Built for:</span> {equipmentLabel}</p>
+              {/if}
+              {#if proposedPlan.assumptions?.length}
+                <p class="font-bold text-gray-300">I assumed</p>
+                {#each proposedPlan.assumptions as a}<p>• {a}</p>{/each}
+              {/if}
+              <p class="text-gray-500">Anything wrong? Tell me below and I'll fix the plan.</p>
+            </div>
+          {/if}
 
           <!-- Stats row -->
           <div class="grid grid-cols-3 gap-2">
@@ -294,9 +417,18 @@
                         {#each exercises as ex, i}
                           <div class="flex items-center justify-between px-3 py-2
                                       {i < exercises.length - 1 ? 'border-b border-gray-800/50' : ''}">
-                            <span class="text-sm text-gray-200">{ex.name}</span>
-                            <span class="text-xs text-gray-500 font-mono shrink-0 ml-2">
-                              {ex.startSets}→{ex.endSets} sets
+                            <div class="min-w-0">
+                              <span class="text-sm text-gray-200">{ex.name}</span>
+                              {#if ex.supersetGroup}<span class="text-[10px] text-purple-300 ml-1">superset {ex.supersetGroup}</span>{/if}
+                              <p class="text-[10px] text-gray-500">
+                                {#if ex.repRange}{repsLabel(ex.repRange)}{/if}
+                                {#if ex.startWeight}· start {ex.startWeight} lb{ex.startReps ? ` × ${ex.startReps}` : ""}{/if}
+                              </p>
+                            </div>
+                            <span class="text-xs text-gray-500 font-mono shrink-0 ml-2 text-right" title="Sets in each training week">
+                              {ex.progressionType === "manual"
+                                ? weeklySets(ex, proposedPlan.config.totalCycles).join("·")
+                                : `${ex.startSets}→${ex.endSets}`} sets
                             </span>
                           </div>
                         {/each}
@@ -316,15 +448,17 @@
           <!-- Action buttons -->
           <div class="flex gap-3 pt-1">
             <button
-              on:click={revisePlan}
-              class="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl
+              on:click={() => inputEl?.focus()}
+              disabled={loading}
+              class="flex-1 disabled:opacity-50 flex items-center justify-center gap-2 py-3 rounded-xl
                      bg-gray-700 hover:bg-gray-600 text-gray-300 text-sm font-bold transition-colors"
             >
-              <RotateCcw size={16} /> Revise
+              <RotateCcw size={16} /> Change it
             </button>
             <button
               on:click={acceptPlan}
-              class="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl
+              disabled={loading}
+              class="flex-1 disabled:opacity-50 flex items-center justify-center gap-2 py-3 rounded-xl
                      bg-green-600 hover:bg-green-500 text-white text-sm font-bold transition-colors"
             >
               <CheckCircle size={16} /> Accept Plan
@@ -342,15 +476,15 @@
         bind:this={inputEl}
         bind:value={input}
         on:keydown={handleKeydown}
-        placeholder="Describe your ideal training block…"
+        placeholder={proposedPlan ? "Ask for a change, e.g. swap lunges for step-ups" : questions.length ? "Add anything else…" : "Goal, days per week, equipment…"}
         rows="2"
         disabled={loading}
         class="flex-1 resize-none bg-gray-800 border border-gray-600 rounded-xl px-4 py-3 text-sm text-white
                placeholder-gray-500 focus:outline-none focus:border-blue-500 transition-colors disabled:opacity-50"
       ></textarea>
       <button
-        on:click={send}
-        disabled={loading || !input.trim()}
+        on:click={() => send()}
+        disabled={!canSend}
         class="shrink-0 bg-blue-600 hover:bg-blue-500 disabled:bg-gray-700 disabled:text-gray-500
                text-white p-3 rounded-xl transition-colors"
         aria-label="Send"
@@ -358,6 +492,9 @@
         <Send size={18} />
       </button>
     </div>
-    <p class="text-[10px] text-gray-600 mt-1.5 text-center">Enter to send · Shift+Enter for newline</p>
+    <p class="text-[10px] text-gray-600 mt-1.5 text-center">
+      Enter to send · Shift+Enter for newline
+      {#if messages.length && !loading}· <button on:click={startOver} class="underline hover:text-gray-400">Start over</button>{/if}
+    </p>
   </div>
 </div>

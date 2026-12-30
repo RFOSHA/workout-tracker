@@ -52,7 +52,7 @@
    
    <input
      type="number"
-     placeholder={setData.suggestedWeight || "-"}
+     placeholder={setData.suggestedWeight || setData.lastWeight || "-"}
      bind:value={setData.weight}
      on:blur={() => dispatch('saveSet')}
      class="w-full bg-gray-900 border rounded p-3 text-center text-white text-lg outline-none placeholder-gray-600 transition-all duration-300
@@ -63,7 +63,7 @@
    
    <input
      type="number"
-     placeholder={setData.suggestedReps || "-"}
+     placeholder={setData.suggestedReps || setData.lastReps || "-"}
      bind:value={setData.reps}
      on:blur={() => dispatch('saveSet')}
      class="w-full bg-gray-900 border rounded p-3 text-center text-white text-lg outline-none font-bold placeholder-gray-600 transition-all duration-300

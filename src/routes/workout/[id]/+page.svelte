@@ -74,7 +74,7 @@
   });
 
   async function initWorkout() {
-    const result = await getWorkoutData(supabase, workoutId);
+    const result = await getWorkoutData(supabase, workoutId, $settings.smartTargets);
     if (result) {
         workout = result.workout;
         exercises = result.exercises;

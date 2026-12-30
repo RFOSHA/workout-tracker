@@ -7,12 +7,14 @@ export interface AppSettings {
     timerEnabled: boolean;
     restDuration: number; // seconds
     rirEnabled: boolean;
+    smartTargets: boolean;
 }
 
 const DEFAULTS: AppSettings = {
     timerEnabled: true,
     restDuration: 90,
-    rirEnabled: true
+    rirEnabled: true,
+    smartTargets: true
 };
 
 function load(): AppSettings {

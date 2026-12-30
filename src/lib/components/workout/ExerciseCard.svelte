@@ -1,6 +1,6 @@
 <script lang="ts">
   import { slide } from 'svelte/transition';
-  import { StickyNote, History, MoreVertical, ArrowUp, ArrowDown, Trash2, CirclePlus, TrendingUp } from 'lucide-svelte';
+  import { StickyNote, History, MoreVertical, ArrowUp, ArrowDown, Trash2, CirclePlus, TrendingUp, TrendingDown, Equal, Flag } from 'lucide-svelte';
   import SetRow from './SetRow.svelte';
   import { createEventDispatcher } from 'svelte';
 
@@ -11,13 +11,30 @@
 
   const dispatch = createEventDispatcher();
 
+  // What today's targets do compared with last time
+  const ACTIONS: Record<string, { label: string; icon: any; color: string }> = {
+      start:    { label: 'Starting point', icon: Flag, color: 'text-blue-300' },
+      increase: { label: 'Go heavier', icon: TrendingUp, color: 'text-green-400' },
+      reps:     { label: 'Add reps', icon: TrendingUp, color: 'text-green-400' },
+      hold:     { label: 'Hold', icon: Equal, color: 'text-yellow-400' },
+      lighten:  { label: 'Go lighter', icon: TrendingDown, color: 'text-orange-400' },
+      reset:    { label: 'Reset', icon: TrendingDown, color: 'text-orange-400' },
+      deload:   { label: 'Deload', icon: TrendingDown, color: 'text-blue-300' }
+  };
+  $: action = exercise.progression ? ACTIONS[exercise.progression.action] : null;
+
   function toggleMenu(e: MouseEvent) {
       dispatch('toggleMenu', { exIndex: index, setIndex: -1, event: e });
   }
 
   function handleAddSet() {
       // Direct mutation or dispatch
-      exercise.set_results = [...exercise.set_results, { weight: null, reps: null, dropsets: [] }];
+      const last = exercise.set_results.at(-1);
+      exercise.set_results = [...exercise.set_results, {
+          weight: null, reps: null, dropsets: [],
+          suggestedWeight: last?.suggestedWeight ?? null, suggestedReps: last?.suggestedReps ?? null,
+          lastWeight: last?.lastWeight ?? null, lastReps: last?.lastReps ?? null
+      }];
       dispatch('saveSet', { exercise });
   }
 </script>
@@ -29,13 +46,8 @@
         <h3 class="font-bold text-lg text-white">{exercise.exercise_name}</h3>
         <div class="flex items-center gap-2 mt-1">
             <span class="text-xs bg-blue-900 text-blue-200 px-2 py-0.5 rounded">
-                Target: {exercise.target_sets} Sets
+                Target: {exercise.target_sets} Sets{exercise.repRangeLabel ? ` · ${exercise.repRangeLabel}` : ''}
             </span>
-            {#if exercise.set_results[0]?._hasSuggestion}
-                <span class="text-[10px] text-gray-400 flex items-center gap-1">
-                    <TrendingUp size={12} class="text-gray-500"/> Progression Loaded
-                </span>
-            {/if}
         </div>
     </div>
 
@@ -88,6 +100,15 @@
        </div>
     </div>
   </div>
+
+  {#if action}
+    <div class="px-4 py-2.5 border-b border-gray-700 flex items-start gap-2 text-xs">
+        <svelte:component this={action.icon} size={14} class="{action.color} shrink-0 mt-0.5" />
+        <p class="text-gray-300"><span class="font-bold {action.color}">{action.label}.</span> {exercise.progression.reason}</p>
+    </div>
+  {:else if exercise.showingLast}
+    <p class="px-4 py-2.5 border-b border-gray-700 text-xs text-gray-400">Grey numbers are what you did last time.</p>
+  {/if}
 
   {#if exercise.showNotes}
     <div transition:slide class="px-4 py-3 bg-gray-900/50 border-b border-gray-700">
