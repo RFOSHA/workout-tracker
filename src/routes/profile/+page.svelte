@@ -3,7 +3,7 @@
   import { goto } from "$app/navigation";
   import { onMount } from "svelte";
   import { settings } from "$lib/stores/settings";
-  import { ArrowLeft, Timer, Bell, User, LogOut, Target } from "lucide-svelte";
+  import { ArrowLeft, Timer, Bell, User, LogOut, Target, TrendingUp } from "lucide-svelte";
   import type { Session } from "@supabase/supabase-js";
 
   let session: Session | null = null;
@@ -12,6 +12,7 @@
   let timerEnabled = $settings.timerEnabled;
   let restDuration = $settings.restDuration;
   let rirEnabled   = $settings.rirEnabled;
+  let smartTargets = $settings.smartTargets;
 
   let saved = false;
   let saveTimer: ReturnType<typeof setTimeout>;
@@ -25,7 +26,7 @@
   const PRESETS = [60, 90, 120, 150, 180];
 
   function autoSave() {
-    settings.set({ timerEnabled, restDuration, rirEnabled });
+    settings.set({ timerEnabled, restDuration, rirEnabled, smartTargets });
     saved = true;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => (saved = false), 1800);
@@ -92,6 +93,33 @@
     <div>
       <h2 class="text-xs font-black uppercase tracking-widest text-gray-500 mb-3 px-1">Workout Preferences</h2>
       <div class="space-y-3">
+
+        <!-- Smart Targets Toggle -->
+        <div class="bg-gray-800 rounded-xl border border-gray-700 p-4">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <div class="bg-green-900/40 p-2 rounded-lg">
+                <TrendingUp size={18} class="text-green-400" />
+              </div>
+              <div>
+                <p class="text-sm font-bold text-white">Smart Targets</p>
+                <p class="text-xs text-gray-500">
+                  {smartTargets ? 'Suggests weight and reps from your recent sessions' : "Off: shows last time's numbers instead"}
+                </p>
+              </div>
+            </div>
+            <button
+              on:click={() => { smartTargets = !smartTargets; autoSave(); }}
+              class="relative w-11 h-6 shrink-0 rounded-full transition-colors {smartTargets ? 'bg-green-600' : 'bg-gray-700'}"
+              role="switch"
+              aria-checked={smartTargets}
+              aria-label="Smart targets"
+            >
+              <span class="absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform
+                           {smartTargets ? 'translate-x-5' : 'translate-x-0'}"></span>
+            </button>
+          </div>
+        </div>
 
         <!-- RIR Toggle -->
         <div class="bg-gray-800 rounded-xl border border-gray-700 p-4">

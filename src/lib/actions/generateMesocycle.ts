@@ -181,6 +181,9 @@ export async function createMesocyclePlan(
                     configData = { ...configData, superset_group: ex.supersetGroup };
                 }
 
+                // The workout page uses the rep range to decide when to add weight
+                if (ex.repRange) configData = { ...configData, rep_range: ex.repRange };
+
                 const initialDropsets = ex.isDropset ? [{ weight: null, reps: null }] : [];
 
                 // Pre-fill Week 1's suggested starting weight/reps, if provided (AI or manual "next plan" flows).

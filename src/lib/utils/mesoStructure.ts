@@ -8,6 +8,7 @@ export interface ReconstructedExercise {
     progressionType: 'linear' | 'manual';
     manualSets: number[];
     supersetGroup?: number;
+    repRange?: string;
     startWeight?: number;
     startReps?: number;
 }
@@ -154,7 +155,8 @@ export async function fetchCompletedMesoStructure(
                 isDropset,
                 progressionType: isLinear ? 'linear' : 'manual',
                 manualSets: isLinear ? [] : sets,
-                ...(cfg.superset_group ? { supersetGroup: cfg.superset_group } : {})
+                ...(cfg.superset_group ? { supersetGroup: cfg.superset_group } : {}),
+                ...(cfg.rep_range ? { repRange: cfg.rep_range } : {})
             } as ReconstructedExercise;
         });
     }

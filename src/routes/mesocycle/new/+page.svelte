@@ -8,7 +8,7 @@
   import WorkoutTypeBuilder from "$lib/components/mesocycle/wizard/WorkoutTypeBuilder.svelte";
   import DeloadConfigStep from "$lib/components/mesocycle/wizard/DeloadConfigStep.svelte";
   import WeeklyVolumeChart from "$lib/components/common/WeeklyVolumeChart.svelte";
-  import { createMesocyclePlan } from "$lib/actions/generateMesocycle";
+  import { createMesocyclePlan, ensureLibraryExercises } from "$lib/actions/generateMesocycle";
   import { projectPlanVolume } from "$lib/utils/planProjection";
   import { MUSCLE_GROUPS } from "$lib/constants"
   import AlertModal from "$lib/components/common/AlertModal.svelte";
@@ -96,18 +96,7 @@
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error("You must be logged in.");
 
-      // Ensure any AI-suggested exercises exist in the library
-      const requiredNames = new Set<string>();
-      Object.values(exercisesPerType as Record<string, any[]>).forEach(arr =>
-        arr.forEach((ex: any) => requiredNames.add(ex.name))
-      );
-      const existingSet = new Set(exerciseLibrary.map(e => e.name));
-      const missing = Array.from(requiredNames).filter(n => !existingSet.has(n));
-      if (missing.length > 0) {
-        const payloads = missing.map(name => ({ name, muscle_group: 'Other', user_id: user.id }));
-        await supabase.from('exercise_library').insert(payloads);
-      }
-
+      await ensureLibraryExercises(supabase, user.id, exercisesPerType, exerciseLibrary.map(e => e.name));
       await createMesocyclePlan(supabase, user.id, config, schedule, deloadConfig, exercisesPerType);
       goto('/');
     } catch (err: any) {
@@ -300,14 +289,14 @@
               <div class="flex-1 flex items-center justify-center text-gray-500 text-sm">
                   Creating your mesocycle...
               </div>
-          {:else}
-              <div class="flex-1 overflow-hidden">
-                  <MesoAIChat
-                      {exerciseLibrary}
-                      on:accept={handleAIAccept}
-                  />
-              </div>
           {/if}
+          <!-- Hidden rather than removed while saving, so a failed save doesn't lose the conversation -->
+          <div class="flex-1 overflow-hidden" class:hidden={loading}>
+              <MesoAIChat
+                  {exerciseLibrary}
+                  on:accept={handleAIAccept}
+              />
+          </div>
       </div>
   {/if}
 

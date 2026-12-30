@@ -124,7 +124,9 @@ export function sanitizePlan(raw: any) {
                     ...(startWeight > 0 ? { startWeight: Math.round(startWeight * 2) / 2 } : {}),
                     ...(startWeight > 0 && startReps > 0 ? { startReps: Math.round(startReps) } : {}),
                     ...(supersetGroup > 0 ? { supersetGroup: Math.round(supersetGroup) } : {}),
-                    ...(typeof ex.muscleGroup === 'string' && ex.muscleGroup ? { muscleGroup: ex.muscleGroup } : {})
+                    ...(typeof ex.muscleGroup === 'string' && ex.muscleGroup ? { muscleGroup: ex.muscleGroup } : {}),
+                    ...(typeof ex.repRange === 'string' && ex.repRange ? { repRange: ex.repRange } : {}),
+                    ...(Array.isArray(ex.equipment) ? { equipment: ex.equipment } : {})
                 };
             });
     }
