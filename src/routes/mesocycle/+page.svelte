@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { goto } from "$app/navigation";
   import { supabase } from "$lib/supabaseClient";
   import { Calendar, History, Pencil, BarChart2 } from "lucide-svelte";
 
   // --- UTILS & ACTIONS ---
   import { fetchRecapData } from "$lib/utils/recapLogic";
-  import { buildCalendarGrid, updateFutureWorkouts } from "$lib/utils/mesoLogic";
+  import { buildCalendarGrid, buildExtraWorkouts, addExtraWorkout, deleteWorkout, updateFutureWorkouts } from "$lib/utils/mesoLogic";
   import { deleteMesocycleFromDB, fetchPlanTemplates } from "$lib/actions/mesoActions";
   
   // --- COMPONENTS ---
@@ -13,6 +14,7 @@
   import EditPlanModal from "$lib/components/mesocycle/modals/EditPlanModal.svelte";
   import MesoHistoryModal from "$lib/components/mesocycle/modals/MesoHistoryModal.svelte";
   import CalendarWeek from "$lib/components/mesocycle/CalendarWeek.svelte";
+  import AddExtraWorkoutModal from "$lib/components/mesocycle/modals/AddExtraWorkoutModal.svelte";
   import AlertModal from "$lib/components/common/AlertModal.svelte";
   import DeleteConfirmationModal from "$lib/components/workout/modals/DeleteConfirmationModal.svelte";
 
@@ -21,6 +23,13 @@
   let mesocycle: any = null;
   let allMesocycles: any[] = [];
   let calendar: any[][] = [];
+  let extrasByWeek: any[][] = [];
+  let workoutNames: string[] = [];
+
+  // Extra workout state
+  let addExtraWeek: number | null = null;
+  let savingExtra = false;
+  let deleteExtraConfig: any = null;
 
   // Modals State
   let showHistoryModal = false;
@@ -66,10 +75,38 @@
       .order('day_number', { ascending: true });
       
     calendar = buildCalendarGrid(workouts || [], selectedMeso.duration_weeks, selectedMeso.days_per_week);
+    extrasByWeek = buildExtraWorkouts(workouts || [], selectedMeso.duration_weeks, selectedMeso.days_per_week);
+    workoutNames = [...new Set((workouts || []).map((w: any) => w.name.replace(/ \(Deload\)$/, '')))];
     loading = false;
   }
 
   // --- HANDLERS ---
+
+  async function createExtraWorkout(e: CustomEvent) {
+    const { name, weekNumber } = e.detail;
+    savingExtra = true;
+    try {
+        const workout = await addExtraWorkout(supabase, mesocycle, weekNumber, name);
+        addExtraWeek = null;
+        goto(`/workout/${workout.id}`);
+    } catch (err: any) {
+        alertMessage = "Error adding workout: " + err.message;
+    } finally {
+        savingExtra = false;
+    }
+  }
+
+  async function confirmDeleteExtra() {
+    if (!deleteExtraConfig) return;
+    try {
+        await deleteWorkout(supabase, deleteExtraConfig.id);
+        await loadMesocycle(mesocycle);
+    } catch (err: any) {
+        alertMessage = "Error removing workout: " + err.message;
+    } finally {
+        deleteExtraConfig = null;
+    }
+  }
   
   async function openPlanEditor() {
     if (!mesocycle) return;
@@ -187,7 +224,14 @@
     {:else}
         <div class="space-y-6 animate-fade-in">
           {#each calendar as week, wIndex}
-              <CalendarWeek {week} {wIndex} {mesocycle} />
+              <CalendarWeek
+                {week}
+                {wIndex}
+                {mesocycle}
+                extras={extrasByWeek[wIndex] || []}
+                on:addExtra={(e) => addExtraWeek = e.detail.weekNumber}
+                on:deleteExtra={(e) => deleteExtraConfig = e.detail}
+              />
           {/each}
         </div>
     {/if}
@@ -225,9 +269,27 @@
 
   {#if alertMessage}
     <AlertModal 
-        title="Can't Edit Plan" 
+        title="Heads up" 
         message={alertMessage} 
         on:close={() => alertMessage = ""} 
+    />
+  {/if}
+
+  {#if addExtraWeek !== null}
+    <AddExtraWorkoutModal
+        weekNumber={addExtraWeek}
+        suggestions={workoutNames}
+        saving={savingExtra}
+        on:close={() => addExtraWeek = null}
+        on:create={createExtraWorkout}
+    />
+  {/if}
+
+  {#if deleteExtraConfig}
+    <DeleteConfirmationModal
+        type="workout"
+        on:close={() => deleteExtraConfig = null}
+        on:confirm={confirmDeleteExtra}
     />
   {/if}
 

@@ -3,7 +3,9 @@
   import { Trash2 } from "lucide-svelte";
   import { createEventDispatcher } from "svelte";
 
-  export let type: 'set' | 'exercise' | 'plan';
+  export let type: 'set' | 'exercise' | 'plan' | 'workout';
+
+  const labels = { set: 'Set', exercise: 'Exercise', plan: 'Plan', workout: 'Workout' };
 
   const dispatch = createEventDispatcher();
 </script>
@@ -15,7 +17,7 @@
         </div>
         
         <h3 class="text-xl font-bold text-white mb-2">
-            Delete {type === 'set' ? 'Set' : 'Exercise'}?
+            Delete {labels[type]}?
         </h3>
         <p class="text-gray-400 text-sm mb-6">
             Are you sure you want to remove this? This action cannot be undone.

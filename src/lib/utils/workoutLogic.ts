@@ -91,7 +91,7 @@ export async function getMesocycleNotes(supabase: SupabaseClient, names: string[
 // 4. Main Function: Orchestrate Data Loading
 export async function getWorkoutData(supabase: SupabaseClient, workoutId: string) {
     // A. Fetch Basic Workout Info
-    const { data: wData } = await supabase.from('workouts').select('*').eq('id', workoutId).single();
+    const { data: wData } = await supabase.from('workouts').select('*, mesocycles ( days_per_week )').eq('id', workoutId).single();
     if (!wData) return null;
     const workout = wData;
 
